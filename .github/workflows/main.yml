@@ -15,29 +15,47 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Install CocoaPods (if Podfile exists)
+      - name: Inspect Directory & Build Unsigned App
         run: |
-          if [ -f "Podfile" ]; then
-            pod install
-          fi
+          echo "=== 当前仓库文件结构 ==="
+          find . -maxdepth 3 -not -path '*/.*'
 
-      - name: Build Unsigned App
-        run: |
-          # 自动识别 workspace 或 project 文件进行无签名编译
-          if ls *.xcworkspace 1> /dev/null 2>&1; then
-            TARGET_FILE=$(ls *.xcworkspace | head -n 1)
-            SCHEME=$(xcodebuild -list -workspace "$TARGET_FILE" | awk '/Schemes:/{getline; print $1}')
-            xcodebuild -workspace "$TARGET_FILE" -scheme "$SCHEME" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR=build
+          WORKSPACE=$(find . -maxdepth 3 -name "*.xcworkspace" -not -path "*.xcodeproj/*" | head -n 1)
+          PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
+
+          if [ -n "$WORKSPACE" ]; then
+            echo "找到 Workspace: $WORKSPACE"
+            DIR=$(dirname "$WORKSPACE")
+            FILE=$(basename "$WORKSPACE")
+            cd "$DIR"
+            if [ -f "Podfile" ]; then pod install; fi
+            SCHEME=$(xcodebuild -list -workspace "$FILE" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+            echo "使用 Scheme: $SCHEME"
+            xcodebuild -workspace "$FILE" -scheme "$SCHEME" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build"
+          elif [ -n "$PROJECT" ]; then
+            echo "找到 Project: $PROJECT"
+            DIR=$(dirname "$PROJECT")
+            FILE=$(basename "$PROJECT")
+            cd "$DIR"
+            if [ -f "Podfile" ]; then
+              pod install
+              WS_FILE="${FILE%.xcodeproj}.xcworkspace"
+              SCHEME=$(xcodebuild -list -workspace "$WS_FILE" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+              xcodebuild -workspace "$WS_FILE" -scheme "$SCHEME" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build"
+            else
+              SCHEME=$(xcodebuild -list -project "$FILE" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+              echo "使用 Scheme: $SCHEME"
+              xcodebuild -project "$FILE" -scheme "$SCHEME" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build"
+            fi
           else
-            TARGET_FILE=$(ls *.xcodeproj | head -n 1)
-            SCHEME=$(xcodebuild -list -project "$TARGET_FILE" | awk '/Schemes:/{getline; print $1}')
-            xcodebuild -project "$TARGET_FILE" -scheme "$SCHEME" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR=build
+            echo "错误：未在 3 层目录内找到任何 .xcodeproj 或 .xcworkspace 文件！请查看上方打印的目录结构。"
+            exit 1
           fi
 
       - name: Package into IPA
         run: |
           mkdir -p Payload
-          cp -r build/*.app Payload/
+          cp -r "$GITHUB_WORKSPACE/build/"*.app Payload/
           zip -r Reloc-unsigned.ipa Payload
 
       - name: Upload IPA Artifact
